@@ -1,0 +1,373 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Simulation: Polarisation</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        /* Verhindert das Scrollen auf Touch-Geräten beim Ziehen des Ballons */
+        canvas {
+            touch-action: none;
+            box-shadow: inset 0 0 20px rgba(0,0,0,0.05);
+        }
+    </style>
+</head>
+<body class="bg-slate-50 text-slate-800 font-sans min-h-screen flex flex-col">
+
+    <header class="bg-blue-600 text-white p-6 shadow-md">
+        <div class="max-w-5xl mx-auto">
+            <h1 class="text-3xl font-bold mb-2">Polarisation</h1>
+            <p class="text-blue-100">Beobachte, wie ein geladener Ballon ungeladene Papierschnipsel anzieht.</p>
+        </div>
+    </header>
+
+    <main class="flex-grow flex flex-col md:flex-row max-w-6xl w-full mx-auto p-4 gap-6">
+        
+        <!-- Controls & Explanation -->
+        <div class="md:w-1/4 flex flex-col gap-4">
+            <div class="bg-white p-5 rounded-xl shadow border border-slate-200">
+                <button id="resetBtn" class="w-full bg-blue-500 hover:bg-blue-600 text-white font-semibold py-2 px-4 rounded transition-colors">
+                    Reset
+                </button>
+            </div>
+            
+            <div class="bg-blue-50 text-blue-800 p-4 rounded-xl border border-blue-200 text-sm">
+                <strong>Anleitung:</strong> Klicke und ziehe den gelben Ballon mit der Maus (oder dem Finger) nach unten in die Nähe der Papierschnipsel. Nutze den "Reset"-Button, um die Papierschnipsel wieder in ihre Startposition auf den Boden zurückzusetzen.
+            </div>
+        </div>
+
+        <!-- Simulation Canvas -->
+        <div class="md:w-3/4 bg-white p-2 rounded-xl shadow border border-slate-200 relative flex flex-col">
+            <div class="flex-grow relative h-[500px] w-full rounded overflow-hidden" id="canvasContainer">
+                <canvas id="simCanvas" class="bg-gradient-to-b from-blue-50 to-white block w-full h-full rounded"></canvas>
+            </div>
+        </div>
+        
+    </main>
+
+    <script>
+        const canvas = document.getElementById('simCanvas');
+        const ctx = canvas.getContext('2d');
+        const container = document.getElementById('canvasContainer');
+        const resetBtn = document.getElementById('resetBtn');
+
+        // Simulation parameters
+        let width, height, floorY;
+        
+        // The Balloon
+        let balloon = {
+            x: 0, y: 0, 
+            r: 90, // Luftballon größer gemacht (von 60 auf 90)
+            color: '#facc15', // Yellow
+            chargeRadius: 200, 
+            isDragging: false,
+            charge: -1, // -1 für negativ, 1 für positiv
+            // Draw minus signs to represent negative charge
+            draw: function() {
+                ctx.save();
+                ctx.translate(this.x, this.y);
+                
+                // Knot (on the left side)
+                ctx.beginPath();
+                ctx.moveTo(-this.r, -8);
+                ctx.lineTo(-this.r, 8);
+                ctx.lineTo(-this.r - 12, 0);
+                ctx.fillStyle = '#ca8a04';
+                ctx.fill();
+
+                // Balloon body (horizontal ellipse)
+                ctx.beginPath();
+                ctx.ellipse(0, 0, this.r, this.r * 0.75, 0, 0, Math.PI * 2);
+                ctx.fillStyle = this.color;
+                ctx.fill();
+                ctx.lineWidth = 2;
+                ctx.strokeStyle = '#ca8a04';
+                ctx.stroke();
+
+                // Highlight
+                ctx.beginPath();
+                ctx.ellipse(-25, -25, 20, 10, -Math.PI/8, 0, Math.PI * 2);
+                ctx.fillStyle = 'rgba(255,255,255,0.4)';
+                ctx.fill();
+
+                // Charges (+ or -)
+                ctx.fillStyle = this.charge < 0 ? '#1e293b' : '#b91c1c';
+                ctx.font = 'bold 30px Arial';
+                ctx.textAlign = 'center';
+                ctx.textBaseline = 'middle';
+                const signs = [
+                    {x: -50, y: 0}, {x: 50, y: 0}, {x: 0, y: -35}, {x: 0, y: 35},
+                    {x: -30, y: 22}, {x: 30, y: -22}, {x: -30, y: -22}, {x: 30, y: 22}
+                ];
+                let symbol = this.charge < 0 ? '-' : '+';
+                signs.forEach(s => {
+                    ctx.fillText(symbol, s.x, s.y);
+                });
+
+                ctx.restore();
+            }
+        };
+
+        // The Papers
+        let papers = [];
+        const numPapers = 10; 
+
+        function initPapers() {
+            papers = [];
+            const paperWidth = 56;  // Schnipsel noch etwas größer für den Abstand
+            const paperHeight = 56; // Schnipsel noch etwas größer für den Abstand
+            
+            let startX = 80;
+            let endX = width - 80;
+            let spacing = (endX - startX) / (numPapers > 1 ? numPapers - 1 : 1);
+            
+            for(let i=0; i<numPapers; i++) {
+                papers.push({
+                    x: startX + i * spacing, // Schön gleichmäßig nebeneinander
+                    y: floorY - paperHeight/2,
+                    w: paperWidth,
+                    h: paperHeight,
+                    vx: 0,
+                    vy: 0,
+                    rotation: (Math.random() - 0.5) * 0.3,
+                    stuck: false,
+                    stuckOffsetX: 0,
+                    stuckOffsetY: 0,
+                    atoms: [
+                        {rx: 0, ry: 0} // Nur noch ein Atom pro Schnipsel in der Mitte
+                    ]
+                });
+            }
+        }
+
+        function resize() {
+            width = container.clientWidth;
+            height = container.clientHeight;
+            canvas.width = width;
+            canvas.height = height;
+            floorY = height - 80; // Ground level (Boden höher gesetzt)
+
+            // Place balloon initially at the top center
+            if(balloon.x === 0 && balloon.y === 0) {
+                balloon.x = width / 2;
+                balloon.y = 100;
+            }
+            
+            // Only re-init if papers array is empty to preserve state on resize
+            if(papers.length === 0) {
+                initPapers();
+            } else {
+                // Adjust ground level for papers
+                papers.forEach(p => {
+                    if(!p.stuck && p.y > floorY) p.y = floorY - p.h/2;
+                });
+            }
+        }
+
+        // Physics & Animation Loop
+        function animate() {
+            ctx.clearRect(0, 0, width, height);
+
+            // Draw Background elements (Floor)
+            ctx.fillStyle = '#e2e8f0';
+            ctx.fillRect(0, floorY, width, height - floorY);
+            ctx.strokeStyle = '#cbd5e1';
+            ctx.beginPath(); ctx.moveTo(0, floorY); ctx.lineTo(width, floorY); ctx.stroke();
+
+            // Update and draw papers
+            papers.forEach(p => {
+                let dx = p.x - balloon.x;
+                let dy = p.y - balloon.y;
+                let dist = Math.sqrt(dx*dx + dy*dy);
+                let dirX = dx / dist;
+                let dirY = dy / dist;
+
+                // --- PHYSICS ---
+                if (p.stuck) {
+                    // Follow the balloon if stuck
+                    p.x = balloon.x + p.stuckOffsetX;
+                    p.y = balloon.y + p.stuckOffsetY;
+                } else {
+                    // Gravity
+                    p.vy += 0.3; 
+                    
+                    // Electric Attraction Force (Inverse cube-ish for dipole)
+                    // If polarized, the paper acts as a dipole. Force gets strong very close.
+                    let forceMagnitude = 0;
+                    if (dist > 0 && dist < 260) { // An neue Größenverhältnisse angepasst
+                        forceMagnitude = 1800000 / (dist * dist * dist); 
+                        if (forceMagnitude > 2.5) forceMagnitude = 2.5; 
+                    }
+
+                    // Pull towards balloon (negative direction)
+                    p.vx -= dirX * forceMagnitude;
+                    p.vy -= dirY * forceMagnitude;
+
+                    // Friction/Air resistance
+                    p.vx *= 0.92;
+                    p.vy *= 0.92;
+
+                    p.x += p.vx;
+                    p.y += p.vy;
+
+                    // Floor collision
+                    if (p.y + p.h/2 > floorY) {
+                        p.y = floorY - p.h/2;
+                        p.vy = 0;
+                        p.vx *= 0.7; // ground friction
+                    }
+                    
+                    // Wall boundaries
+                    if (p.x - p.w/2 < 0) { p.x = p.w/2; p.vx *= -1; }
+                    if (p.x + p.w/2 > width) { p.x = width - p.w/2; p.vx *= -1; }
+
+                    // Stick to balloon collision
+                    if (dist < balloon.r + Math.min(p.w, p.h)/2) {
+                        p.stuck = true;
+                        // Calculate offset from balloon center
+                        p.stuckOffsetX = p.x - balloon.x;
+                        p.stuckOffsetY = p.y - balloon.y;
+                    }
+                }
+
+                // --- VISUALS & POLARISATION ---
+                // Berechne, wie stark sich Plus und Minus voneinander trennen
+                let maxShift = 12; // Beide bewegen sich um bis zu 12px aus der Mitte (insgesamt 24px Abstand)
+                let polarizationStrength = Math.max(0, Math.min(1, (500 - dist) / 250)); 
+                let shiftAmount = maxShift * polarizationStrength;
+
+                // Verschiebungsrichtung anpassen: 
+                // Negativer Ballon (-1) stößt ab -> Richtung weg vom Ballon
+                // Positiver Ballon (1) zieht an -> Richtung hin zum Ballon
+                let shiftDirection = balloon.charge < 0 ? 1 : -1;
+
+                ctx.save();
+                ctx.translate(p.x, p.y);
+                ctx.rotate(p.rotation);
+
+                // Draw paper body
+                ctx.fillStyle = 'white';
+                ctx.shadowColor = 'rgba(0,0,0,0.1)';
+                ctx.shadowBlur = 4;
+                ctx.beginPath();
+                ctx.roundRect(-p.w/2, -p.h/2, p.w, p.h, 16); // Abgerundete Ecken wie im Bild
+                ctx.fill();
+                ctx.shadowBlur = 0;
+                ctx.strokeStyle = '#e2e8f0';
+                ctx.lineWidth = 2;
+                ctx.stroke();
+
+                // Draw Atoms inside paper
+                p.atoms.forEach(atom => {
+                    // Position des Elektrons (Minus) berechnen -> wird vom Ballon weggedrückt
+                    let elecX = atom.rx + dirX * shiftAmount * shiftDirection;
+                    let elecY = atom.ry + dirY * shiftAmount * shiftDirection;
+
+                    // Position des Atomrumpfs (Plus) berechnen -> wird vom Ballon angezogen
+                    let plusX = atom.rx - dirX * shiftAmount * shiftDirection;
+                    let plusY = atom.ry - dirY * shiftAmount * shiftDirection;
+
+                    // 1. Roten Atomrumpf zeichnen (als rotes Plus)
+                    ctx.fillStyle = '#ef4444'; 
+                    const pSize = 18; // Gesamtgröße des Plus
+                    const pThick = 5; // Dicke der Linien
+                    
+                    // Vertikaler Balken
+                    ctx.beginPath();
+                    ctx.roundRect(plusX - pThick/2, plusY - pSize/2, pThick, pSize, 2);
+                    ctx.fill();
+                    // Horizontaler Balken
+                    ctx.beginPath();
+                    ctx.roundRect(plusX - pSize/2, plusY - pThick/2, pSize, pThick, 2);
+                    ctx.fill();
+
+                    // 2. Blaues Elektron zeichnen (als blaues Minus)
+                    ctx.fillStyle = '#3b82f6'; 
+                    const mWidth = 14; // Breite des Minus
+                    const mThick = 5;  // Dicke der Linie
+                    
+                    ctx.beginPath();
+                    ctx.roundRect(elecX - mWidth/2, elecY - mThick/2, mWidth, mThick, 2);
+                    ctx.fill();
+                });
+
+                ctx.restore();
+            });
+
+            // Draw Balloon
+            balloon.draw();
+
+            requestAnimationFrame(animate);
+        }
+
+        // Input Handling
+        function getMousePos(evt) {
+            const rect = canvas.getBoundingClientRect();
+            // handle both mouse and touch
+            let clientX = evt.clientX;
+            let clientY = evt.clientY;
+            
+            if(evt.touches && evt.touches.length > 0) {
+                clientX = evt.touches[0].clientX;
+                clientY = evt.touches[0].clientY;
+            }
+
+            return {
+                x: clientX - rect.left,
+                y: clientY - rect.top
+            };
+        }
+
+        function handleDown(e) {
+            const pos = getMousePos(e);
+            const dx = pos.x - balloon.x;
+            const dy = pos.y - balloon.y;
+            if(dx*dx + dy*dy <= balloon.r*balloon.r) {
+                balloon.isDragging = true;
+            }
+        }
+
+        function handleMove(e) {
+            if(!balloon.isDragging) return;
+            // Prevent default to avoid scrolling while dragging
+            e.preventDefault(); 
+            const pos = getMousePos(e);
+            balloon.x = pos.x;
+            balloon.y = pos.y;
+        }
+
+        function handleUp(e) {
+            balloon.isDragging = false;
+        }
+
+        // Event Listeners
+        window.addEventListener('resize', resize);
+        
+        canvas.addEventListener('mousedown', handleDown);
+        canvas.addEventListener('mousemove', handleMove);
+        canvas.addEventListener('mouseup', handleUp);
+        canvas.addEventListener('mouseleave', handleUp);
+
+        canvas.addEventListener('touchstart', handleDown, {passive: false});
+        canvas.addEventListener('touchmove', handleMove, {passive: false});
+        canvas.addEventListener('touchend', handleUp);
+
+        resetBtn.addEventListener('click', () => {
+            // Papierschnipsel komplett auf den Boden zurücksetzen
+            initPapers();
+            
+            // Move balloon back to top
+            balloon.x = width / 2;
+            balloon.y = 100;
+        });
+
+        // Init and start
+        window.onload = () => {
+            resize();
+            animate();
+        };
+
+    </script>
+</body>
+</html>
